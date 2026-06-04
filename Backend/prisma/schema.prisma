@@ -1,0 +1,214 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum TaskStatus {
+  todo
+  in_progress
+  review
+  done
+  blocked
+}
+
+model User {
+  id            String   @id @default(uuid()) @db.Uuid
+  email         String   @unique @db.VarChar(255)
+  password_hash String   @db.VarChar(255)
+  display_name  String   @db.VarChar(120)
+  created_at    DateTime @default(now()) @db.Timestamptz(6)
+  updated_at    DateTime @default(now()) @updatedAt @db.Timestamptz(6)
+
+  owned_projects  Project[]       @relation("ProjectOwner")
+  project_members ProjectMember[]
+  assigned_tasks  Task[]          @relation("TaskAssignee")
+  created_tasks   Task[]          @relation("TaskCreator")
+  comments        Comment[]
+  activity_logs   ActivityLog[]
+  notifications   Notification[]
+  attachments     Attachment[]
+  refresh_tokens  RefreshToken[]
+
+  @@index([email], map: "idx_users_email")
+  @@map("users")
+}
+
+model Project {
+  id           String   @id @default(uuid()) @db.Uuid
+  name         String   @db.VarChar(255)
+  description  String?  @db.Text
+  owner_id     String   @db.Uuid
+  health_score Decimal  @default(100) @db.Decimal(5, 2)
+  created_at   DateTime @default(now()) @db.Timestamptz(6)
+  updated_at   DateTime @default(now()) @updatedAt @db.Timestamptz(6)
+
+  owner               User                @relation("ProjectOwner", fields: [owner_id], references: [id], onDelete: Cascade)
+  members             ProjectMember[]
+  tasks               Task[]
+  activity_logs       ActivityLog[]
+  analytics_snapshots AnalyticsSnapshot[]
+
+  @@index([owner_id], map: "idx_projects_owner")
+  @@map("projects")
+}
+
+model ProjectMember {
+  project_id String @db.Uuid
+  user_id    String @db.Uuid
+  role       String @default("member") @db.VarChar(50)
+
+  project Project @relation(fields: [project_id], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@id([project_id, user_id])
+  @@map("project_members")
+}
+
+model Task {
+  id              String     @id @default(uuid()) @db.Uuid
+  project_id      String     @db.Uuid
+  parent_id       String?    @db.Uuid
+  title           String     @db.VarChar(500)
+  description     String?    @db.Text
+  status          TaskStatus @default(todo)
+  priority_weight Int        @default(1)
+  due_date        DateTime?  @db.Timestamptz(6)
+  assignee_id     String?    @db.Uuid
+  version         Int        @default(1)
+  is_blocked      Boolean    @default(false)
+  blocked_reason  String?    @db.Text
+  created_by      String     @db.Uuid
+  created_at      DateTime   @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime   @default(now()) @updatedAt @db.Timestamptz(6)
+
+  project        Project          @relation(fields: [project_id], references: [id], onDelete: Cascade)
+  parent         Task?            @relation("TaskHierarchy", fields: [parent_id], references: [id], onDelete: SetNull)
+  subtasks       Task[]           @relation("TaskHierarchy")
+  assignee       User?            @relation("TaskAssignee", fields: [assignee_id], references: [id], onDelete: SetNull)
+  creator        User             @relation("TaskCreator", fields: [created_by], references: [id])
+  dependencies   TaskDependency[] @relation("DependentTask")
+  depended_on_by TaskDependency[] @relation("PrerequisiteTask")
+  comments       Comment[]
+  attachments    Attachment[]
+
+  @@index([project_id], map: "idx_tasks_project")
+  @@index([project_id, status], map: "idx_tasks_status")
+  @@index([assignee_id], map: "idx_tasks_assignee")
+  @@index([due_date], map: "idx_tasks_due_overdue")
+  @@index([parent_id], map: "idx_tasks_parent")
+  @@index([project_id, status, priority_weight, updated_at], map: "idx_tasks_list")
+  @@map("tasks")
+}
+
+model TaskDependency {
+  task_id            String @db.Uuid
+  depends_on_task_id String @db.Uuid
+
+  task       Task @relation("DependentTask", fields: [task_id], references: [id], onDelete: Cascade)
+  depends_on Task @relation("PrerequisiteTask", fields: [depends_on_task_id], references: [id], onDelete: Cascade)
+
+  @@id([task_id, depends_on_task_id])
+  @@index([depends_on_task_id], map: "idx_task_deps_depends")
+  @@map("task_dependencies")
+}
+
+model Comment {
+  id         String   @id @default(uuid()) @db.Uuid
+  task_id    String   @db.Uuid
+  user_id    String   @db.Uuid
+  body       String   @db.Text
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+
+  task Task @relation(fields: [task_id], references: [id], onDelete: Cascade)
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([task_id, created_at(sort: Desc)], map: "idx_comments_task")
+  @@map("comments")
+}
+
+model ActivityLog {
+  id          String   @id @default(uuid()) @db.Uuid
+  project_id  String   @db.Uuid
+  entity_type String   @db.VarChar(50)
+  entity_id   String   @db.Uuid
+  action      String   @db.VarChar(80)
+  actor_id    String?  @db.Uuid
+  diff        Json?
+  created_at  DateTime @default(now()) @db.Timestamptz(6)
+
+  project Project @relation(fields: [project_id], references: [id], onDelete: Cascade)
+  actor   User?   @relation(fields: [actor_id], references: [id])
+
+  @@index([project_id, created_at(sort: Desc)], map: "idx_activity_project_time")
+  @@index([entity_type, entity_id], map: "idx_activity_entity")
+  @@map("activity_logs")
+}
+
+model Notification {
+  id         String   @id @default(uuid()) @db.Uuid
+  user_id    String   @db.Uuid
+  type       String   @db.VarChar(80)
+  title      String   @db.VarChar(255)
+  body       String?  @db.Text
+  payload    Json?
+  dedupe_key String?  @db.VarChar(255)
+  is_read    Boolean  @default(false)
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id, is_read, created_at(sort: Desc)], map: "idx_notifications_user")
+  // Partial unique dedupe: prisma/migrations/20250603120000_notification_dedupe_index/migration.sql
+  @@map("notifications")
+}
+
+model Attachment {
+  id          String   @id @default(uuid()) @db.Uuid
+  task_id     String   @db.Uuid
+  uploaded_by String   @db.Uuid
+  filename    String   @db.VarChar(500)
+  stored_name String   @db.VarChar(500)
+  mime_type   String?  @db.VarChar(120)
+  size_bytes  BigInt
+  created_at  DateTime @default(now()) @db.Timestamptz(6)
+
+  task     Task @relation(fields: [task_id], references: [id], onDelete: Cascade)
+  uploader User @relation(fields: [uploaded_by], references: [id])
+
+  @@index([task_id], map: "idx_attachments_task")
+  @@map("attachments")
+}
+
+model AnalyticsSnapshot {
+  id           String   @id @default(uuid()) @db.Uuid
+  project_id   String   @db.Uuid
+  metric_key   String   @db.VarChar(80)
+  metric_value Json
+  computed_at  DateTime @default(now()) @db.Timestamptz(6)
+
+  project Project @relation(fields: [project_id], references: [id], onDelete: Cascade)
+
+  @@index([project_id, metric_key, computed_at(sort: Desc)], map: "idx_analytics_project_metric")
+  @@map("analytics_snapshots")
+}
+
+model RefreshToken {
+  id         String   @id @default(uuid()) @db.Uuid
+  user_id    String   @db.Uuid
+  token_hash String   @db.VarChar(255)
+  device_id  String   @db.VarChar(120)
+  ip_address String?  @db.VarChar(45)
+  user_agent String?  @db.Text
+  expires_at DateTime @db.Timestamptz(6)
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id], map: "idx_refresh_user")
+  @@index([expires_at], map: "idx_refresh_expires")
+  @@map("refresh_tokens")
+}
